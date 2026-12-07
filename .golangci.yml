@@ -392,10 +392,10 @@ linters:
         path: pkg/cloud/services/eks/cluster.go
       - linters:
           - staticcheck
-        text: 'SA1019: "sigs.k8s.io/cluster-api/(.*)" is deprecated: This package is deprecated and is going to be removed when support for v1beta1 will be dropped.'
+        text: 'SA1019: "?sigs.k8s.io/cluster-api/(.*)"? is deprecated: This package is deprecated and is going to be removed when support for v1beta1 will be dropped.'
       - linters:
           - staticcheck
-        text: "s.scope.ControlPlaneLoadBalancer is deprecated"
+        text: '(s\.scope|\(sigs\.k8s\.io/cluster-api-provider-aws/v2/pkg/cloud/scope\.\w+Scope\))\.ControlPlaneLoadBalancer is deprecated'
       - linters:
           - staticcheck
         path: bootstrap/eks/
@@ -420,7 +420,16 @@ linters:
         text: 'SA1019: clusterv1\.(Condition|Conditions|ConditionType) is deprecated'
       - linters:
           - staticcheck
-        text: 'SA1019: mgr\.GetEventRecorderFor is deprecated'
+        text: 'SA1019: .* is deprecated: This (type|field) is deprecated and is going to be removed when support for v1beta1 will be dropped.'
+      - linters:
+          - staticcheck
+        text: 'SA1019: (mgr|\(sigs\.k8s\.io/controller-runtime(/pkg/manager)?\.Manager\))\.GetEventRecorderFor is deprecated'
+      - linters:
+          - staticcheck
+        text: 'SA1019: \(sigs\.k8s\.io/controller-runtime\.Result\)\.Requeue is deprecated'
+      - linters:
+          - staticcheck
+        text: 'SA1019: \(sigs\.k8s\.io/controller-runtime\.Options\)\.EventBroadcaster is deprecated'
     paths:
       - third_party$
       - builtin$
