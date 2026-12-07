@@ -123,7 +123,10 @@ func (r *AWSManagedControlPlane) ConvertTo(dstRaw conversion.Hub) error {
 	dst.Status.Version = restored.Status.Version
 	dst.Spec.BootstrapSelfManagedAddons = restored.Spec.BootstrapSelfManagedAddons
 	dst.Spec.UpgradePolicy = restored.Spec.UpgradePolicy
-	dst.Spec.OIDCIdentityProviderConfigs = restored.Spec.OIDCIdentityProviderConfigs
+	// A v1beta1 client cannot see `OIDCIdentityProviderConfigs`. If it newly sets the singular field, that replaces the list.
+	if r.Spec.OIDCIdentityProviderConfig == nil || restored.Spec.HasSingularOIDCIdentityProviderConfig() {
+		dst.Spec.OIDCIdentityProviderConfigs = restored.Spec.OIDCIdentityProviderConfigs
+	}
 	dst.Status.IdentityProviderStatuses = restored.Status.IdentityProviderStatuses
 	dst.Status.IdentityProviderStatus.IdentityProviderConfigName = restored.Status.IdentityProviderStatus.IdentityProviderConfigName
 
