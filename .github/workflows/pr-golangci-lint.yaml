@@ -31,4 +31,5 @@ jobs:
           version: v2.15.0
           working-directory: ${{matrix.working-directory}}
       - name: Lint API
-        run: make lint-api
+        # Let Go fetch the newer toolchain that building golangci-lint requires
+        run: GOTOOLCHAIN=auto make lint-api
