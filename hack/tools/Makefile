@@ -46,7 +46,7 @@ ifeq ($(OS), windows)
 endif
 
 # Use a golangci-lint built with Go >= 1.25 to match repo go.mod
-GOLANGCI_LINT_VERSION := v2.12.2
+GOLANGCI_LINT_VERSION := v2.15.0
 ## --------------------------------------
 ## Tooling Binaries
 ## --------------------------------------
