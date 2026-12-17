@@ -575,18 +575,24 @@ func (s *Service) bucketPolicy(bucketName string) (string, error) {
 					},
 					Action:   []string{s3ActionGetObject},
 					Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/machine-pool/*", partition, bucketName)},
-				},
-				// At GiantSwarm we are creating karpenter node pools to manage the worker nodes.
-				// These nodes also need access to the userdata stored in the bucket.
-				iam.StatementEntry{
+				})
+
+			// At GiantSwarm we are creating karpenter node pools to manage the worker nodes.
+			// These nodes also need access to the userdata stored in the bucket. Skip this
+			// if the cluster already grants it through the upstream `additionalIAMRoles` field,
+			// so that the policy does not contain the same statement twice. Once all clusters
+			// use that field, this statement can be removed.
+			if !hasAdditionalIAMRole(bucket.AdditionalIAMRoles, iamInstanceProfile, giantSwarmKarpenterS3Prefix) {
+				statements = append(statements, iam.StatementEntry{
 					Sid:    iamInstanceProfile,
 					Effect: iam.EffectAllow,
 					Principal: map[iam.PrincipalType]iam.PrincipalID{
 						iam.PrincipalAWS: []string{fmt.Sprintf("arn:%s:iam::%s:role/%s", partition, *accountID.Account, iamInstanceProfile)},
 					},
 					Action:   []string{"s3:GetObject"},
-					Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/karpenter-machine-pool/*", partition, bucketName)},
+					Resource: []string{fmt.Sprintf("arn:%s:s3:::%s/%s", partition, bucketName, giantSwarmKarpenterS3Prefix)},
 				})
+			}
 		}
 
 		// Add statements for additional IAM roles with custom prefixes
@@ -637,4 +643,18 @@ func (s *Service) bootstrapDataKey(m *scope.MachineScope) string {
 
 func (s *Service) bootstrapDataKeyForMachinePool(scope scope.LaunchTemplateScope, dataHash string) string {
 	return path.Join("machine-pool", scope.LaunchTemplateName(), dataHash)
+}
+
+// giantSwarmKarpenterS3Prefix is the bucket path under which Giant Swarm's
+// aws-resolver-rules-operator uploads the bootstrap data of Karpenter node pools.
+const giantSwarmKarpenterS3Prefix = "karpenter-machine-pool/*"
+
+// hasAdditionalIAMRole returns true if additionalIAMRoles grants roleName access to prefix.
+func hasAdditionalIAMRole(additionalIAMRoles []infrav1.AdditionalIAMRole, roleName, prefix string) bool {
+	for _, role := range additionalIAMRoles {
+		if role.Name == roleName && role.Prefix == prefix {
+			return true
+		}
+	}
+	return false
 }
