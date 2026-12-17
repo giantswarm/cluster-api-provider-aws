@@ -18,6 +18,7 @@ package s3_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -389,6 +390,68 @@ func TestReconcileBucket(t *testing.T) {
 
 		if err := svc.ReconcileBucket(context.TODO()); err != nil {
 			t.Fatalf("Unexpected error: %v", err)
+		}
+	})
+
+	t.Run("grants_karpenter_prefix_to_node_roles_once", func(t *testing.T) {
+		const nodeRole = "nodes.cluster-api-provider-aws.sigs.k8s.io"
+		karpenterResource := `"Resource":["arn:aws:s3:::test-bucket/karpenter-machine-pool/*"]`
+
+		for _, tc := range []struct {
+			name               string
+			additionalIAMRoles []infrav1.AdditionalIAMRole
+			wantSid            string
+		}{
+			{
+				name:    "without_additional_iam_roles",
+				wantSid: nodeRole,
+			},
+			{
+				name: "with_same_grant_in_additional_iam_roles",
+				additionalIAMRoles: []infrav1.AdditionalIAMRole{
+					{Name: nodeRole, Prefix: "karpenter-machine-pool/*"},
+				},
+				wantSid: "additional-0",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, s3Mock := testService(t, &testServiceInput{
+					Bucket: &infrav1.S3Bucket{
+						Name:                     "test-bucket",
+						NodesIAMInstanceProfiles: []string{nodeRole},
+						AdditionalIAMRoles:       tc.additionalIAMRoles,
+					},
+				})
+
+				s3Mock.EXPECT().CreateBucket(gomock.Any(), gomock.Any()).Return(nil, nil).Times(1)
+				s3Mock.EXPECT().PutBucketTagging(gomock.Any(), gomock.Any()).Return(nil, nil).Times(1)
+				s3Mock.EXPECT().PutBucketPolicy(gomock.Any(), gomock.Any()).Do(func(ctx context.Context, input *s3svc.PutBucketPolicyInput, optFns ...func(*s3svc.Options)) {
+					var policy iamv1.PolicyDocument
+					if err := json.Unmarshal([]byte(*input.Policy), &policy); err != nil {
+						t.Fatalf("Failed to parse policy: %v", err)
+					}
+
+					var sids []string
+					for _, statement := range policy.Statement {
+						statementJSON, err := json.Marshal(statement)
+						if err != nil {
+							t.Fatalf("Failed to marshal statement: %v", err)
+						}
+						if strings.Contains(string(statementJSON), karpenterResource) {
+							sids = append(sids, statement.Sid)
+						}
+					}
+
+					if len(sids) != 1 || sids[0] != tc.wantSid {
+						t.Errorf("Expected exactly one statement for the Karpenter prefix with Sid %q, got Sids %v in policy: %v", tc.wantSid, sids, *input.Policy)
+					}
+				}).Return(nil, nil).Times(1)
+				s3Mock.EXPECT().PutBucketLifecycleConfiguration(gomock.Any(), gomock.Any()).Return(nil, nil).Times(1)
+
+				if err := svc.ReconcileBucket(context.TODO()); err != nil {
+					t.Fatalf("Unexpected error: %v", err)
+				}
+			})
 		}
 	})
 
