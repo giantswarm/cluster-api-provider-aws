@@ -908,6 +908,24 @@ func TestUpdateAccessEntry(t *testing.T) {
 			expectError: false,
 		},
 		{
+			name: "groups and username set by EKS on an ec2_linux entry are not drift",
+			accessEntry: ekscontrolplanev1.AccessEntry{
+				PrincipalARN: principalARN,
+				Type:         ekscontrolplanev1.AccessEntryTypeEC2Linux,
+			},
+			expect: func(m *mock_eksiface.MockEKSAPIMockRecorder) {
+				m.DescribeAccessEntry(gomock.Any(), gomock.Any()).Return(&eks.DescribeAccessEntryOutput{
+					AccessEntry: &ekstypes.AccessEntry{
+						PrincipalArn:     aws.String(principalARN),
+						Type:             ekscontrolplanev1.AccessEntryTypeEC2Linux.APIValue(),
+						Username:         aws.String("system:node:{{EC2PrivateDNSName}}"),
+						KubernetesGroups: []string{"system:nodes"},
+					},
+				}, nil)
+			},
+			expectError: false,
+		},
+		{
 			name: "type change requires recreate",
 			accessEntry: ekscontrolplanev1.AccessEntry{
 				PrincipalARN:     principalARN,
