@@ -390,6 +390,81 @@ func TestReconcileAccessEntries(t *testing.T) {
 			expectError: false,
 		},
 		{
+			name: "adopt existing untagged entry",
+			accessEntries: []ekscontrolplanev1.AccessEntry{{
+				PrincipalARN:     principalARN,
+				Type:             ekscontrolplanev1.AccessEntryTypeStandard,
+				Username:         "capa-controller",
+				KubernetesGroups: []string{"cluster-admins"},
+				AccessPolicies: []ekscontrolplanev1.AccessPolicyReference{{
+					PolicyARN:   policyARN,
+					AccessScope: ekscontrolplanev1.AccessScope{Type: ekscontrolplanev1.AccessScopeTypeCluster},
+				}},
+			}},
+			expect: func(m *mock_eksiface.MockEKSAPIMockRecorder) {
+				entryARN := "arn:aws:eks:eu-west-1:123456789012:access-entry/test-cluster/role/123456789012/my-role/id"
+				m.ListAccessEntries(gomock.Any(), gomock.Any()).Return(&eks.ListAccessEntriesOutput{
+					AccessEntries: []string{principalARN},
+				}, nil)
+				m.DescribeAccessEntry(gomock.Any(), gomock.Any()).Return(&eks.DescribeAccessEntryOutput{
+					AccessEntry: &ekstypes.AccessEntry{
+						AccessEntryArn: aws.String(entryARN),
+						PrincipalArn:   aws.String(principalARN),
+						Username:       aws.String("arn:aws:sts::123456789012:assumed-role/my-role/{{SessionName}}"),
+						Type:           ekscontrolplanev1.AccessEntryTypeStandard.APIValue(),
+					},
+				}, nil).AnyTimes()
+				m.CreateAccessEntry(gomock.Any(), gomock.Any()).Return(nil, &ekstypes.ResourceInUseException{})
+				m.TagResource(gomock.Any(), &eks.TagResourceInput{
+					ResourceArn: aws.String(entryARN),
+					Tags:        map[string]string{"kubernetes.io/cluster/test-cluster": "owned"},
+				}).Return(&eks.TagResourceOutput{}, nil)
+				m.UpdateAccessEntry(gomock.Any(), &eks.UpdateAccessEntryInput{
+					ClusterName:      aws.String(clusterName),
+					PrincipalArn:     aws.String(principalARN),
+					Username:         aws.String("capa-controller"),
+					KubernetesGroups: []string{"cluster-admins"},
+				}).Return(&eks.UpdateAccessEntryOutput{}, nil)
+				// The policy EKS associated matches the spec, so it must stay associated throughout.
+				m.ListAssociatedAccessPolicies(gomock.Any(), gomock.Any()).Return(&eks.ListAssociatedAccessPoliciesOutput{
+					AssociatedAccessPolicies: []ekstypes.AssociatedAccessPolicy{{
+						PolicyArn:   aws.String(policyARN),
+						AccessScope: &ekstypes.AccessScope{Type: ekstypes.AccessScopeTypeCluster},
+					}},
+				}, nil)
+			},
+			expectError: false,
+		},
+		{
+			name: "adopting fails if tagging fails",
+			accessEntries: []ekscontrolplanev1.AccessEntry{{
+				PrincipalARN:     principalARN,
+				Type:             ekscontrolplanev1.AccessEntryTypeStandard,
+				Username:         "capa-controller",
+				KubernetesGroups: []string{"cluster-admins"},
+				AccessPolicies: []ekscontrolplanev1.AccessPolicyReference{{
+					PolicyARN:   policyARN,
+					AccessScope: ekscontrolplanev1.AccessScope{Type: ekscontrolplanev1.AccessScopeTypeCluster},
+				}},
+			}},
+			expect: func(m *mock_eksiface.MockEKSAPIMockRecorder) {
+				m.ListAccessEntries(gomock.Any(), gomock.Any()).Return(&eks.ListAccessEntriesOutput{
+					AccessEntries: []string{principalARN},
+				}, nil)
+				m.DescribeAccessEntry(gomock.Any(), gomock.Any()).Return(&eks.DescribeAccessEntryOutput{
+					AccessEntry: &ekstypes.AccessEntry{
+						AccessEntryArn: aws.String("arn:aws:eks:eu-west-1:123456789012:access-entry/id"),
+						PrincipalArn:   aws.String(principalARN),
+						Username:       aws.String("arn:aws:sts::123456789012:assumed-role/my-role/{{SessionName}}"),
+						Type:           ekscontrolplanev1.AccessEntryTypeStandard.APIValue(),
+					},
+				}, nil).AnyTimes()
+				m.CreateAccessEntry(gomock.Any(), gomock.Any()).Return(nil, &ekstypes.ResourceInUseException{})
+				m.TagResource(gomock.Any(), gomock.Any()).Return(nil, &ekstypes.BadRequestException{})
+			},
+			expectError: true,
+		},
+		{
 			name: "should ignore untagged entries",
 			accessEntries: []ekscontrolplanev1.AccessEntry{
 				{

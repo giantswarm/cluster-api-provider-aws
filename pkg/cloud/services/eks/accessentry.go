@@ -55,7 +55,12 @@ func (s *Service) reconcileAccessEntries(ctx context.Context) error {
 			}
 			delete(managedAccessEntries, accessEntry.PrincipalARN)
 		} else {
-			if err := s.createAccessEntry(ctx, accessEntry); err != nil {
+			err := s.createAccessEntry(ctx, accessEntry)
+			var inUse *ekstypes.ResourceInUseException
+			if errors.As(err, &inUse) {
+				err = s.adoptAccessEntry(ctx, accessEntry)
+			}
+			if err != nil {
 				return errors.Wrapf(err, "failed to create access entry for principal %s", accessEntry.PrincipalARN)
 			}
 		}
@@ -116,20 +121,23 @@ func (s *Service) getManagedAccessEntries(ctx context.Context) (map[string]bool,
 	return existingAccessEntries, nil
 }
 
-func (s *Service) createAccessEntry(ctx context.Context, accessEntry ekscontrolplanev1.AccessEntry) error {
-	clusterName := s.scope.KubernetesClusterName()
-
+func (s *Service) accessEntryTags() map[string]string {
 	additionalTags := s.scope.AdditionalTags()
 	additionalTags[infrav1.ClusterAWSCloudProviderTagKey(s.scope.Name())] = string(infrav1.ResourceLifecycleOwned)
 	tags := make(map[string]string)
 	for k, v := range additionalTags {
 		tags[k] = v
 	}
+	return tags
+}
+
+func (s *Service) createAccessEntry(ctx context.Context, accessEntry ekscontrolplanev1.AccessEntry) error {
+	clusterName := s.scope.KubernetesClusterName()
 
 	createInput := &eks.CreateAccessEntryInput{
 		ClusterName:  &clusterName,
 		PrincipalArn: &accessEntry.PrincipalARN,
-		Tags:         tags,
+		Tags:         s.accessEntryTags(),
 	}
 
 	if len(accessEntry.KubernetesGroups) > 0 {
@@ -153,6 +161,30 @@ func (s *Service) createAccessEntry(ctx context.Context, accessEntry ekscontrolp
 	}
 
 	return nil
+}
+
+// adoptAccessEntry takes over an entry from the spec that already exists without our tag. EKS creates one for the
+// cluster creator when access entries are enabled on an existing cluster.
+func (s *Service) adoptAccessEntry(ctx context.Context, accessEntry ekscontrolplanev1.AccessEntry) error {
+	clusterName := s.scope.KubernetesClusterName()
+
+	describeOutput, err := s.EKSClient.DescribeAccessEntry(ctx, &eks.DescribeAccessEntryInput{
+		ClusterName:  &clusterName,
+		PrincipalArn: &accessEntry.PrincipalARN,
+	})
+	if err != nil {
+		return errors.Wrapf(err, "failed to describe access entry for principal %s", accessEntry.PrincipalARN)
+	}
+
+	s.scope.Info("Adopting existing access entry", "principalARN", accessEntry.PrincipalARN)
+	if _, err := s.EKSClient.TagResource(ctx, &eks.TagResourceInput{
+		ResourceArn: describeOutput.AccessEntry.AccessEntryArn,
+		Tags:        s.accessEntryTags(),
+	}); err != nil {
+		return errors.Wrapf(err, "failed to tag access entry for principal %s", accessEntry.PrincipalARN)
+	}
+
+	return s.updateAccessEntry(ctx, accessEntry)
 }
 
 func (s *Service) updateAccessEntry(ctx context.Context, accessEntry ekscontrolplanev1.AccessEntry) error {
