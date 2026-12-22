@@ -19,6 +19,7 @@ package eks
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
@@ -476,6 +477,10 @@ func TestReconcileClusterVersion(t *testing.T) {
 
 func TestReconcileAccessConfig(t *testing.T) {
 	clusterName := "default.cluster"
+	pollInterval := authenticationModePollInterval
+	authenticationModePollInterval = time.Millisecond
+	defer func() { authenticationModePollInterval = pollInterval }()
+
 	tests := []struct {
 		name        string
 		expect      func(m *mock_eksiface.MockEKSAPIMockRecorder)
@@ -504,22 +509,113 @@ func TestReconcileAccessConfig(t *testing.T) {
 					DescribeCluster(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
 					Return(&eks.DescribeClusterOutput{
 						Cluster: &ekstypes.Cluster{
-							Name: aws.String("default.cluster"),
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
 							AccessConfig: &ekstypes.AccessConfigResponse{
 								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
 							},
 						},
 					}, nil)
-				m.WaitUntilClusterUpdating(
-					gomock.Eq(context.TODO()),
-					gomock.AssignableToTypeOf(&eks.DescribeClusterInput{}),
-					gomock.Any(),
-				).Return(nil)
 				m.
 					UpdateClusterConfig(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.UpdateClusterConfigInput{})).
 					Return(&eks.UpdateClusterConfigOutput{}, nil)
+				m.
+					DescribeCluster(gomock.Any(), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusUpdating,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
+							},
+						},
+					}, nil)
+				m.
+					DescribeCluster(gomock.Any(), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeApiAndConfigMap,
+							},
+						},
+					}, nil)
 			},
 			expectError: false,
+		},
+		{
+			name: "needs upgrade and UPDATING status is never seen",
+			expect: func(m *mock_eksiface.MockEKSAPIMockRecorder) {
+				m.
+					DescribeCluster(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
+							},
+						},
+					}, nil)
+				m.
+					UpdateClusterConfig(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.UpdateClusterConfigInput{})).
+					Return(&eks.UpdateClusterConfigOutput{}, nil)
+				m.
+					DescribeCluster(gomock.Any(), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
+							},
+						},
+					}, nil)
+				m.
+					DescribeCluster(gomock.Any(), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeApiAndConfigMap,
+							},
+						},
+					}, nil)
+			},
+			expectError: false,
+		},
+		{
+			name: "cluster fails during upgrade",
+			expect: func(m *mock_eksiface.MockEKSAPIMockRecorder) {
+				m.
+					DescribeCluster(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusActive,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
+							},
+						},
+					}, nil)
+				m.
+					UpdateClusterConfig(gomock.Eq(context.TODO()), gomock.AssignableToTypeOf(&eks.UpdateClusterConfigInput{})).
+					Return(&eks.UpdateClusterConfigOutput{}, nil)
+				m.
+					DescribeCluster(gomock.Any(), gomock.AssignableToTypeOf(&eks.DescribeClusterInput{})).
+					Return(&eks.DescribeClusterOutput{
+						Cluster: &ekstypes.Cluster{
+							Name:   aws.String("default.cluster"),
+							Status: ekstypes.ClusterStatusFailed,
+							AccessConfig: &ekstypes.AccessConfigResponse{
+								AuthenticationMode: ekstypes.AuthenticationModeConfigMap,
+							},
+						},
+					}, nil)
+			},
+			expectError: true,
 		},
 		{
 			name: "api error",
@@ -556,7 +652,8 @@ func TestReconcileAccessConfig(t *testing.T) {
 			_ = ekscontrolplanev1.AddToScheme(scheme)
 			client := fake.NewClientBuilder().WithScheme(scheme).Build()
 			scope, err := scope.NewManagedControlPlaneScope(scope.ManagedControlPlaneScopeParams{
-				Client: client,
+				Client:                    client,
+				MaxWaitActiveUpdateDelete: time.Minute,
 				Cluster: &clusterv1.Cluster{
 					ObjectMeta: metav1.ObjectMeta{
 						Namespace: "ns",

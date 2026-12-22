@@ -30,6 +30,7 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/version"
+	kwait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
@@ -46,6 +47,12 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 )
+
+// authenticationModeMaxWait must stay well below tokenAgeMins.
+const authenticationModeMaxWait = 10 * time.Minute
+
+// authenticationModePollInterval is a variable so that tests can shorten it.
+var authenticationModePollInterval = 5 * time.Second
 
 func (s *Service) reconcileCluster(ctx context.Context) error {
 	s.scope.Debug("Reconciling EKS cluster")
@@ -618,27 +625,43 @@ func (s *Service) reconcileAccessConfig(ctx context.Context, accessConfig *eksty
 				return false, err
 			}
 
-			// Wait until status transitions to UPDATING because there's a short
-			// window after UpdateClusterConfig returns where the cluster
-			// status is ACTIVE and the update would be tried again
-			if err := s.EKSClient.WaitUntilClusterUpdating(
-				ctx,
-				&eks.DescribeClusterInput{Name: aws.String(s.scope.KubernetesClusterName())},
-				s.scope.MaxWaitActiveUpdateDelete,
-			); err != nil {
-				return false, err
-			}
-
-			v1beta1conditions.MarkTrue(s.scope.ControlPlane, ekscontrolplanev1.EKSControlPlaneUpdatingCondition)
 			record.Eventf(s.scope.ControlPlane, "InitiatedUpdateEKSControlPlane", "Initiated auth config update for EKS control plane %s", s.scope.KubernetesClusterName())
 			return true, nil
 		}); err != nil {
 			record.Warnf(s.scope.ControlPlane, "FailedUpdateEKSControlPlane", "Failed to update EKS control plane auth config: %v", err)
 			return errors.Wrapf(err, "failed to update EKS cluster")
 		}
+
+		if err := s.waitForAuthenticationMode(ctx, expectedAuthenticationMode); err != nil {
+			record.Warnf(s.scope.ControlPlane, "FailedUpdateEKSControlPlane", "Failed to update EKS control plane auth config: %v", err)
+			return errors.Wrapf(err, "failed to wait for authentication mode %s", expectedAuthenticationMode)
+		}
 	}
 
 	return nil
+}
+
+// waitForAuthenticationMode waits until the cluster is active with the given authentication mode. It doesn't wait for
+// the UPDATING status first, because polling can miss it. The kubeconfig isn't refreshed while this blocks, so it gives
+// up well before the kubeconfig's token expires and leaves the rest to the next reconcile.
+func (s *Service) waitForAuthenticationMode(ctx context.Context, mode ekstypes.AuthenticationMode) error {
+	timeout := min(s.scope.MaxWaitActiveUpdateDelete, authenticationModeMaxWait)
+
+	return kwait.PollUntilContextTimeout(ctx, authenticationModePollInterval, timeout, true, func(ctx context.Context) (bool, error) {
+		out, err := s.EKSClient.DescribeCluster(ctx, &eks.DescribeClusterInput{Name: aws.String(s.scope.KubernetesClusterName())})
+		if err != nil {
+			return false, err
+		}
+
+		switch out.Cluster.Status {
+		case ekstypes.ClusterStatusDeleting, ekstypes.ClusterStatusFailed:
+			return false, fmt.Errorf("cluster is in status %s", out.Cluster.Status)
+		case ekstypes.ClusterStatusActive:
+			return out.Cluster.AccessConfig != nil && out.Cluster.AccessConfig.AuthenticationMode == mode, nil
+		default:
+			return false, nil
+		}
+	})
 }
 
 func (s *Service) reconcileLogging(ctx context.Context, logging *ekstypes.Logging) error {
