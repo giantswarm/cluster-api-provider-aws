@@ -212,7 +212,9 @@ func (s *Service) updateAccessEntry(ctx context.Context, accessEntry ekscontrolp
 		needsUpdate = true
 	}
 
-	if needsUpdate {
+	// EKS sets the username and groups of the other types itself and rejects UpdateAccessEntry for them,
+	// so a difference there is not drift.
+	if needsUpdate && desiredType == ekscontrolplanev1.AccessEntryTypeStandard {
 		if _, err := s.EKSClient.UpdateAccessEntry(ctx, updateInput); err != nil {
 			return errors.Wrapf(err, "failed to update access entry for principal %s", accessEntry.PrincipalARN)
 		}
